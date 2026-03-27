@@ -16,6 +16,7 @@ class PageData:
     xhr_urls: List[str] = field(default_factory=list)
     title: str = ""
     status_code: int = 0
+    dom: Dict[str, bool] = field(default_factory=dict)
 
 
 class PlaywrightEngine:
@@ -41,7 +42,7 @@ class PlaywrightEngine:
         if hasattr(self, "playwright"):
             await self.playwright.stop()
 
-    async def fetch(self, url: str) -> PageData:
+    async def fetch(self, url: str, dom_selectors: List[str] = None) -> PageData:
         context = await self.browser.new_context(
             user_agent=self.user_agent,
             extra_http_headers={
@@ -92,6 +93,23 @@ class PlaywrightEngine:
 
             cookies = await context.cookies(url)
             page_data.cookies = {c["name"]: c["value"] for c in cookies}
+
+            if dom_selectors:
+                page_data.dom = await page.evaluate(
+                    """(selectors) => {
+                    const results = {};
+                    for (const selector of selectors) {
+                        try {
+                            const elements = document.querySelectorAll(selector);
+                            results[selector] = elements.length > 0;
+                        } catch (e) {
+                            results[selector] = false;
+                        }
+                    }
+                    return results;
+                }""",
+                    dom_selectors,
+                )
 
             meta_tags = await page.evaluate("""() => {
                 const metas = {};

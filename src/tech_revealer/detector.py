@@ -28,6 +28,15 @@ class Detector:
         self.patterns = pattern_loader
         self._compiled_patterns: Dict[str, re.Pattern] = {}
 
+    def get_all_dom_selectors(self) -> List[str]:
+        selectors = set()
+        for pattern in self.patterns.get_all_patterns().values():
+            if pattern.dom:
+                for selector in pattern.dom:
+                    if selector:
+                        selectors.add(selector)
+        return list(selectors)
+
     def _get_compiled(self, pat: str) -> Optional[re.Pattern]:
         if pat in self._compiled_patterns:
             return self._compiled_patterns[pat]
@@ -143,6 +152,8 @@ class Detector:
         url_lower = page_data.url.lower()
         xhr_str = "\n".join(page_data.xhr_urls)
 
+        dom_matches = page_data.dom if page_data.dom else {}
+
         for name, pattern in self.patterns.get_all_patterns().items():
             confidence = pattern.confidence
             version = None
@@ -173,18 +184,45 @@ class Detector:
                         version = match[1]
 
             if pattern.headers:
-                header_values = []
-                for v in pattern.headers.values():
-                    if isinstance(v, list):
-                        header_values.extend(v)
-                    else:
-                        header_values.append(v)
-                match = self._match_patterns(header_values, headers_str)
-                if match:
+                header_matched = False
+                header_version = None
+
+                # Normalize response header keys to lowercase for comparison
+                response_headers_lower = {
+                    k.lower(): v for k, v in page_data.headers.items()
+                }
+
+                for key, pattern_values in pattern.headers.items():
+                    key_lower = key.lower()
+                    if key_lower not in response_headers_lower:
+                        continue
+
+                    header_value = response_headers_lower[key_lower]
+
+                    for pattern_val in (
+                        pattern_values
+                        if isinstance(pattern_values, list)
+                        else [pattern_values]
+                    ):
+                        if not pattern_val:
+                            header_matched = True
+                            continue
+
+                        match_result = self._match_patterns([pattern_val], header_value)
+                        if match_result:
+                            header_matched = True
+                            if match_result[1] is not None:
+                                header_version = match_result[1]
+                            break
+
+                    if header_matched:
+                        break
+
+                if header_matched:
                     confidence = 100
                     match_found = True
-                    if match[1] is not None:
-                        version = match[1]
+                    if header_version is not None:
+                        version = header_version
 
             if pattern.meta:
                 meta_values = []
@@ -239,23 +277,50 @@ class Detector:
                     if meta_version is not None:
                         version = meta_version
 
-            if not match_found and pattern.dom:
-                match = self._match_patterns(pattern.dom, page_data.html)
-                if match:
+            if not match_found and pattern.dom and dom_matches:
+                dom_matched = False
+                for selector in pattern.dom:
+                    if selector in dom_matches and dom_matches[selector]:
+                        dom_matched = True
+                        break
+                if dom_matched:
                     confidence = 100
                     match_found = True
 
             if not match_found and pattern.cookies:
-                cookie_values = []
-                for v in pattern.cookies.values():
-                    if isinstance(v, list):
-                        cookie_values.extend(v)
-                    else:
-                        cookie_values.append(v)
-                match = self._match_patterns(cookie_values, cookies_str)
-                if match:
+                cookie_matched = False
+                cookie_version = None
+
+                for key, pattern_values in pattern.cookies.items():
+                    if key not in page_data.cookies:
+                        continue
+
+                    cookie_value = page_data.cookies[key]
+
+                    for pattern_val in (
+                        pattern_values
+                        if isinstance(pattern_values, list)
+                        else [pattern_values]
+                    ):
+                        if not pattern_val:
+                            cookie_matched = True
+                            continue
+
+                        match_result = self._match_patterns([pattern_val], cookie_value)
+                        if match_result:
+                            cookie_matched = True
+                            if match_result[1] is not None:
+                                cookie_version = match_result[1]
+                            break
+
+                    if cookie_matched:
+                        break
+
+                if cookie_matched:
                     confidence = 100
                     match_found = True
+                    if cookie_version is not None:
+                        version = cookie_version
 
             if not match_found and pattern.url:
                 match = self._match_patterns(pattern.url, url_lower)

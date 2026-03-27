@@ -159,6 +159,11 @@ def detect(
         ) as engine:
             console.print(f"[cyan]Fetching {url}...[/cyan]")
             page_data = await engine.fetch(url)
+
+            if page_data.html.startswith("Error:"):
+                console.print(f"[red]{page_data.html}[/red]")
+                sys.exit(1)
+
             result = detector.detect(page_data, min_confidence=confidence)
 
             if format == "json":

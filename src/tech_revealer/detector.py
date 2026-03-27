@@ -26,33 +26,29 @@ class DetectionResult:
 class Detector:
     def __init__(self, pattern_loader: PatternLoader):
         self.patterns = pattern_loader
-        self._compiled_patterns: Dict[str, Dict[str, re.Pattern]] = {}
+        self._compiled_patterns: Dict[str, re.Pattern] = {}
 
-    def _get_compiled(self, pattern: TechPattern, ptype: str) -> List[re.Pattern]:
-        key = f"{pattern.name}:{ptype}"
-        if key in self._compiled_patterns:
-            return list(self._compiled_patterns[key].values())
+    def _get_compiled(self, pat: str) -> Optional[re.Pattern]:
+        if pat in self._compiled_patterns:
+            return self._compiled_patterns[pat]
 
-        compiled = {}
-        source = getattr(pattern, ptype, [])
-        if isinstance(source, dict):
-            source = list(source.values())
+        try:
+            if ";version:" in pat:
+                parts = pat.split(";version:")
+                main_pat = parts[0].lstrip("^")
+                while main_pat and main_pat.endswith("\\"):
+                    main_pat = main_pat[:-1]
+                main_pat = (
+                    main_pat.replace("\\;", ";").encode().decode("unicode_escape")
+                )
+            else:
+                main_pat = pat.encode().decode("unicode_escape")
 
-        for i, pat in enumerate(source):
-            if not pat:
-                continue
-            try:
-                if ";version:" in pat:
-                    pat, _, version_expr = pat.rpartition(";version:")
-                    compiled[f"{i}_pattern"] = re.compile(pat, re.IGNORECASE)
-                    compiled[f"{i}_version"] = re.compile(version_expr, re.IGNORECASE)
-                else:
-                    compiled[f"{i}"] = re.compile(pat, re.IGNORECASE)
-            except re.error as e:
-                continue
-
-        self._compiled_patterns[key] = compiled
-        return list(compiled.values())
+            compiled = re.compile(main_pat, re.IGNORECASE)
+            self._compiled_patterns[pat] = compiled
+            return compiled
+        except re.error:
+            return None
 
     def _match_patterns(
         self, patterns: List[str], text: str
@@ -93,9 +89,8 @@ class Detector:
                             )
                             return True, version
                 else:
-                    pat_fixed = pat.encode().decode("unicode_escape")
-                    compiled = re.compile(pat_fixed, re.IGNORECASE)
-                    if compiled.search(text):
+                    compiled = self._get_compiled(pat)
+                    if compiled and compiled.search(text):
                         return True, None
             except re.error:
                 continue
@@ -153,7 +148,7 @@ class Detector:
             version = None
             match_found = False
 
-            if pattern.html and not match_found:
+            if pattern.html:
                 match = self._match_patterns(pattern.html, html_lower)
                 if match:
                     confidence = 100
@@ -161,7 +156,7 @@ class Detector:
                     if match[1] is not None:
                         version = match[1]
 
-            if pattern.script_src and not match_found:
+            if pattern.script_src:
                 match = self._match_patterns(pattern.script_src, scripts_str)
                 if match:
                     confidence = 100
@@ -169,7 +164,7 @@ class Detector:
                     if match[1] is not None:
                         version = match[1]
 
-            if pattern.js and not match_found:
+            if pattern.js:
                 match = self._match_js(pattern, page_data.js_globals)
                 if match:
                     confidence = 100
@@ -177,7 +172,7 @@ class Detector:
                     if match[1] is not None:
                         version = match[1]
 
-            if pattern.headers and not match_found:
+            if pattern.headers:
                 header_values = []
                 for v in pattern.headers.values():
                     if isinstance(v, list):

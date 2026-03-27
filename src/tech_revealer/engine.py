@@ -108,7 +108,15 @@ class PlaywrightEngine:
             await context.close()
 
         except Exception as e:
-            page_data.html = f"Error: {str(e)}"
+            error_msg = str(e)
+            if "Timeout" in error_msg:
+                page_data.html = f"Error: Page load timeout after {self.timeout}ms"
+            elif "net::ERR" in error_msg:
+                page_data.html = f"Error: Network error - {error_msg}"
+            elif "SSL" in error_msg or "certificate" in error_msg.lower():
+                page_data.html = f"Error: SSL certificate error"
+            else:
+                page_data.html = f"Error: {error_msg}"
 
         return page_data
 

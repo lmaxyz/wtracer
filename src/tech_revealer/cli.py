@@ -158,8 +158,8 @@ def detect(
             headless=headless,
         ) as engine:
             console.print(f"[cyan]Fetching {url}...[/cyan]")
-            dom_selectors = detector.get_all_dom_selectors()
-            page_data = await engine.fetch(url, dom_selectors=dom_selectors)
+            dom_patterns = detector.get_all_dom_patterns()
+            page_data = await engine.fetch(url, dom_patterns=dom_patterns)
 
             if page_data.html.startswith("Error:"):
                 console.print(f"[red]{page_data.html}[/red]")

@@ -1,7 +1,12 @@
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Set, Optional
-from tech_revealer.patterns import PatternLoader, TechPattern, CATEGORY_NAMES
+from tech_revealer.patterns import (
+    PatternLoader,
+    TechPattern,
+    CATEGORY_NAMES,
+    DomPattern,
+)
 from tech_revealer.engine import PageData
 
 
@@ -28,14 +33,19 @@ class Detector:
         self.patterns = pattern_loader
         self._compiled_patterns: Dict[str, re.Pattern] = {}
 
-    def get_all_dom_selectors(self) -> List[str]:
-        selectors = set()
+    def get_all_dom_patterns(self) -> List[DomPattern]:
+        dom_patterns = []
+        seen_selectors = set()
         for pattern in self.patterns.get_all_patterns().values():
             if pattern.dom:
-                for selector in pattern.dom:
-                    if selector:
-                        selectors.add(selector)
-        return list(selectors)
+                for dom_pattern in pattern.dom:
+                    if (
+                        dom_pattern.selector
+                        and dom_pattern.selector not in seen_selectors
+                    ):
+                        seen_selectors.add(dom_pattern.selector)
+                        dom_patterns.append(dom_pattern)
+        return dom_patterns
 
     def _get_compiled(self, pat: str) -> Optional[re.Pattern]:
         if pat in self._compiled_patterns:
@@ -279,7 +289,8 @@ class Detector:
 
             if not match_found and pattern.dom and dom_matches:
                 dom_matched = False
-                for selector in pattern.dom:
+                for dom_pattern in pattern.dom:
+                    selector = dom_pattern.selector
                     if selector in dom_matches and dom_matches[selector]:
                         dom_matched = True
                         break

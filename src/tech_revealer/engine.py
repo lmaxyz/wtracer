@@ -1,7 +1,9 @@
 import asyncio
+import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Any
 from playwright.async_api import async_playwright, Page, Browser, Response
+from tech_revealer.patterns import DomPattern, DomCondition
 
 
 @dataclass
@@ -42,7 +44,138 @@ class PlaywrightEngine:
         if hasattr(self, "playwright"):
             await self.playwright.stop()
 
-    async def fetch(self, url: str, dom_selectors: List[str] = None) -> PageData:
+    async def evaluate_dom_patterns(
+        self, page: Page, dom_patterns: List[DomPattern]
+    ) -> Dict[str, bool]:
+        results = {}
+
+        for pattern in dom_patterns:
+            selector = pattern.selector
+            condition = pattern.condition
+
+            try:
+                # Simple existence check or attribute/text checks
+                if (
+                    condition.exists
+                    or not condition.attributes
+                    and condition.text is None
+                    and not condition.src
+                    and not condition.properties
+                ):
+                    result = await page.evaluate(
+                        f"""(selector) => {{
+                        try {{
+                            return document.querySelectorAll(selector).length > 0;
+                        }} catch (e) {{
+                            return false;
+                        }}
+                    }}""",
+                        selector,
+                    )
+
+                # Check attributes with regex
+                elif condition.attributes:
+                    result = await page.evaluate(
+                        """([selector, attrs]) => {
+                        try {
+                            const elements = document.querySelectorAll(selector);
+                            for (const el of elements) {
+                                let allMatch = true;
+                                for (const [attr, pattern] of Object.entries(attrs)) {
+                                    if (pattern === '') {
+                                        // Empty pattern means attribute should exist
+                                        if (!el.hasAttribute(attr)) {
+                                            allMatch = false;
+                                            break;
+                                        }
+                                    } else {
+                                        const val = el.getAttribute(attr) || '';
+                                        if (!val.match(pattern)) {
+                                            allMatch = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (allMatch) return true;
+                            }
+                            return false;
+                        } catch (e) {
+                            return false;
+                        }
+                    }""",
+                        [selector, condition.attributes],
+                    )
+
+                # Check text content with regex
+                elif condition.text is not None:
+                    result = await page.evaluate(
+                        """([selector, textPattern]) => {
+                        try {
+                            const elements = document.querySelectorAll(selector);
+                            for (const el of elements) {
+                                const text = el.textContent || '';
+                                if (text.match(textPattern)) return true;
+                            }
+                            return false;
+                        } catch (e) {
+                            return false;
+                        }
+                    }""",
+                        [selector, condition.text],
+                    )
+
+                # Check src attribute
+                elif condition.src:
+                    result = await page.evaluate(
+                        """(selector) => {
+                        try {
+                            const elements = document.querySelectorAll(selector);
+                            for (const el of elements) {
+                                if (el.hasAttribute('src') && el.src) return true;
+                            }
+                            return false;
+                        } catch (e) {
+                            return false;
+                        }
+                    }""",
+                        selector,
+                    )
+
+                # Check JS properties on elements
+                elif condition.properties:
+                    result = await page.evaluate(
+                        """([selector, props]) => {
+                        try {
+                            const elements = document.querySelectorAll(selector);
+                            for (const el of elements) {
+                                let allMatch = true;
+                                for (const prop of Object.keys(props)) {
+                                    if (!(prop in el)) {
+                                        allMatch = false;
+                                        break;
+                                    }
+                                }
+                                if (allMatch) return true;
+                            }
+                            return false;
+                        } catch (e) {
+                            return false;
+                        }
+                    }""",
+                        [selector, condition.properties],
+                    )
+
+                else:
+                    result = False
+
+            except Exception:
+                result = False
+
+            results[f"{selector}"] = result
+
+        return results
+
+    async def fetch(self, url: str, dom_patterns: List[DomPattern] = None) -> PageData:
         context = await self.browser.new_context(
             user_agent=self.user_agent,
             extra_http_headers={
@@ -94,22 +227,8 @@ class PlaywrightEngine:
             cookies = await context.cookies(url)
             page_data.cookies = {c["name"]: c["value"] for c in cookies}
 
-            if dom_selectors:
-                page_data.dom = await page.evaluate(
-                    """(selectors) => {
-                    const results = {};
-                    for (const selector of selectors) {
-                        try {
-                            const elements = document.querySelectorAll(selector);
-                            results[selector] = elements.length > 0;
-                        } catch (e) {
-                            results[selector] = false;
-                        }
-                    }
-                    return results;
-                }""",
-                    dom_selectors,
-                )
+            if dom_patterns:
+                page_data.dom = await self.evaluate_dom_patterns(page, dom_patterns)
 
             meta_tags = await page.evaluate("""() => {
                 const metas = {};

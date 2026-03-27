@@ -2,7 +2,22 @@ import json
 import re
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Union
+
+
+@dataclass
+class DomCondition:
+    attributes: Dict[str, str] = field(default_factory=dict)
+    text: Optional[str] = None
+    exists: bool = False
+    src: bool = False
+    properties: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class DomPattern:
+    selector: str
+    condition: DomCondition = field(default_factory=DomCondition)
 
 
 @dataclass
@@ -14,7 +29,7 @@ class TechPattern:
     js: Dict[str, str] = field(default_factory=dict)
     headers: Dict[str, str] = field(default_factory=dict)
     meta: Dict[str, str] = field(default_factory=dict)
-    dom: List[str] = field(default_factory=list)
+    dom: List[DomPattern] = field(default_factory=list)
     cookies: Dict[str, str] = field(default_factory=dict)
     url: List[str] = field(default_factory=list)
     xhr: List[str] = field(default_factory=list)
@@ -147,6 +162,53 @@ class PatternLoader:
             pattern = self._parse_tech(name, tech)
             self.patterns[name] = pattern
 
+    def _parse_dom(self, dom_data: Any) -> List[DomPattern]:
+        dom_patterns = []
+
+        if not dom_data:
+            return dom_patterns
+
+        if isinstance(dom_data, str):
+            dom_patterns.append(DomPattern(selector=dom_data))
+            return dom_patterns
+
+        if isinstance(dom_data, list):
+            for item in dom_data:
+                if isinstance(item, str):
+                    dom_patterns.append(DomPattern(selector=item))
+                elif isinstance(item, dict):
+                    for selector, condition in item.items():
+                        dom_patterns.append(
+                            self._parse_dom_condition(selector, condition)
+                        )
+            return dom_patterns
+
+        if isinstance(dom_data, dict):
+            for selector, condition in dom_data.items():
+                dom_patterns.append(self._parse_dom_condition(selector, condition))
+            return dom_patterns
+
+        return dom_patterns
+
+    def _parse_dom_condition(self, selector: str, condition: Any) -> DomPattern:
+        dom_condition = DomCondition()
+
+        if not condition:
+            dom_condition.exists = True
+        elif isinstance(condition, dict):
+            if "attributes" in condition:
+                dom_condition.attributes = condition["attributes"]
+            if "text" in condition:
+                dom_condition.text = condition["text"]
+            if "exists" in condition:
+                dom_condition.exists = True
+            if "src" in condition:
+                dom_condition.src = True
+            if "properties" in condition:
+                dom_condition.properties = condition["properties"]
+
+        return DomPattern(selector=selector, condition=dom_condition)
+
     def _parse_tech(self, name: str, data: Dict[str, Any]) -> TechPattern:
         implies = data.get("implies", [])
         if isinstance(implies, str):
@@ -160,9 +222,7 @@ class PatternLoader:
         if isinstance(script_src, str):
             script_src = [script_src]
 
-        dom = data.get("dom", [])
-        if isinstance(dom, str):
-            dom = [dom]
+        dom = self._parse_dom(data.get("dom", []))
 
         url = data.get("url", [])
         if isinstance(url, str):

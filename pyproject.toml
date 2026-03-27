@@ -1,0 +1,18 @@
+[project]
+name = "tech-revealer"
+version = "0.1.0"
+description = "CLI tool for detecting technologies on websites using Playwright and Wappalyzer patterns"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "playwright>=1.58.0",
+    "click>=8.1.0",
+    "rich>=13.0.0",
+]
+
+[project.scripts]
+tech-revealer = "tech_revealer.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

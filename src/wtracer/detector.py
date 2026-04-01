@@ -1,13 +1,13 @@
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Set, Optional
-from tech_revealer.patterns import (
+from wtracer.patterns import (
     PatternLoader,
     TechPattern,
     CATEGORY_NAMES,
     DomPattern,
 )
-from tech_revealer.engine import PageData
+from wtracer.engine import PageData
 
 
 @dataclass
@@ -47,6 +47,15 @@ class Detector:
                         dom_patterns.append(dom_pattern)
         return dom_patterns
 
+    def get_all_js_expressions(self) -> List[str]:
+        expressions = set()
+        for pattern in self.patterns.get_all_patterns().values():
+            if pattern.js:
+                for expr in pattern.js.keys():
+                    if expr:
+                        expressions.add(expr)
+        return list(expressions)
+
     def _get_compiled(self, pat: str) -> Optional[re.Pattern]:
         if pat in self._compiled_patterns:
             return self._compiled_patterns[pat]
@@ -69,9 +78,58 @@ class Detector:
         except re.error:
             return None
 
+    def _extract_version(self, version_expr: str, match: re.Match) -> Optional[str]:
+        if not version_expr or not match:
+            return None
+
+        # Handle conditional: \1?X:Y means if group 1 exists use X, else Y
+        if "?" in version_expr and ":" in version_expr:
+            parts = version_expr.split("?", 1)
+            if len(parts) == 2:
+                group_ref = parts[0]
+                branches = parts[1].split(":", 1)
+                if len(branches) == 2:
+                    true_val, false_val = branches
+                    try:
+                        group_idx = int(group_ref.replace("\\", ""))
+                        if match.group(group_idx):
+                            return self._resolve_group_ref(true_val, match)
+                        else:
+                            return self._resolve_group_ref(false_val, match)
+                    except (ValueError, IndexError):
+                        pass
+
+        # Handle concatenation: \1.\2 or \1.\2.\3
+        if "." in version_expr and "\\" in version_expr:
+            parts = version_expr.split(".")
+            result = []
+            for part in parts:
+                val = self._resolve_group_ref(part, match)
+                if val:
+                    result.append(val)
+            if result:
+                return ".".join(result)
+
+        # Handle simple \1, \2, \3
+        return self._resolve_group_ref(version_expr, match)
+
+    def _resolve_group_ref(self, expr: str, match: re.Match) -> Optional[str]:
+        if not expr:
+            return None
+
+        if expr.startswith("\\"):
+            try:
+                group_idx = int(expr.replace("\\", ""))
+                return match.group(group_idx)
+            except (ValueError, IndexError):
+                return None
+
+        return expr
+
     def _match_patterns(
         self, patterns: List[str], text: str
     ) -> Optional[tuple[bool, Optional[str]]]:
+        # First pass: try patterns with version extraction
         for pat in patterns:
             if not pat:
                 continue
@@ -88,26 +146,21 @@ class Detector:
 
                     main_pat = main_pat.encode().decode("unicode_escape")
 
-                    if version_expr == r"\1":
-                        main_compiled = re.compile(main_pat, re.IGNORECASE)
-                        match = main_compiled.search(text)
-                        if match:
-                            version = match.group(1) if match.lastindex else None
+                    main_compiled = re.compile(main_pat, re.IGNORECASE)
+                    match = main_compiled.search(text)
+                    if match:
+                        version = self._extract_version(version_expr, match)
+                        if version:
                             return True, version
-                    else:
-                        version_expr = version_expr.encode().decode("unicode_escape")
-                        version_pat = re.compile(version_expr, re.IGNORECASE)
-                        main_compiled = re.compile(main_pat, re.IGNORECASE)
-                        match = main_compiled.search(text)
-                        if match:
-                            version_match = version_pat.search(text)
-                            version = (
-                                version_match.group(1)
-                                if version_match and version_match.lastindex
-                                else None
-                            )
-                            return True, version
-                else:
+            except re.error:
+                continue
+
+        # Second pass: try patterns without version extraction
+        for pat in patterns:
+            if not pat:
+                continue
+            try:
+                if ";version:" not in pat:
                     compiled = self._get_compiled(pat)
                     if compiled and compiled.search(text):
                         return True, None
@@ -116,33 +169,49 @@ class Detector:
         return None
 
     def _match_js(
-        self, pattern: TechPattern, js_globals: Dict[str, str]
+        self, pattern: TechPattern, js_globals: Dict[str, str], js_eval: Dict[str, str]
     ) -> Optional[tuple[bool, Optional[str]]]:
+        best_result = None
+
         for key, expr in pattern.js.items():
-            if key not in js_globals:
+            # Check in js_eval first (evaluated expressions)
+            value = js_eval.get(key) or js_globals.get(key)
+            if not value:
                 continue
 
-            value = js_globals[key]
             if not expr:
-                return True, None
+                if best_result is None:
+                    best_result = (True, None)
+                continue
 
             if ";version:" in expr:
-                expr, _, version_expr = expr.rpartition(";version:")
+                parts = expr.split(";version:")
+                pattern_expr = parts[0]
+                version_expr = parts[1] if len(parts) > 1 else ""
+
+                # Remove trailing backslash from pattern (escape for ;)
+                while pattern_expr.endswith("\\"):
+                    pattern_expr = pattern_expr[:-1]
+
                 try:
-                    if re.search(expr, value):
-                        version_pat = re.compile(version_expr, re.IGNORECASE)
-                        version_match = version_pat.search(value)
-                        version = version_match.group(1) if version_match else None
-                        return True, version
+                    if re.search(pattern_expr, value):
+                        match = re.search(pattern_expr, value)
+                        version = self._extract_version(version_expr, match)
+                        if version:
+                            return True, version
+                        if best_result is None:
+                            best_result = (True, None)
                 except re.error:
                     continue
             else:
                 try:
                     if re.search(expr, value):
-                        return True, None
+                        if best_result is None:
+                            best_result = (True, None)
                 except re.error:
                     continue
-        return None
+
+        return best_result
 
     def detect(self, page_data: PageData, min_confidence: int = 50) -> DetectionResult:
         result = DetectionResult(
@@ -186,7 +255,7 @@ class Detector:
                         version = match[1]
 
             if pattern.js:
-                match = self._match_js(pattern, page_data.js_globals)
+                match = self._match_js(pattern, page_data.js_globals, page_data.js_eval)
                 if match:
                     confidence = 100
                     match_found = True
@@ -263,19 +332,25 @@ class Detector:
                         version_expr = parts[1] if len(parts) > 1 else ""
 
                         if version_expr == r"\1":
-                            for key, value in page_data.meta.items():
-                                main_compiled = re.compile(main_pat, re.IGNORECASE)
-                                match = main_compiled.search(value)
-                                if match and match.lastindex:
-                                    meta_version = match.group(1)
-                                    match_found_meta = True
+                            for key, values in page_data.meta.items():
+                                for value in values:
+                                    main_compiled = re.compile(main_pat, re.IGNORECASE)
+                                    match = main_compiled.search(value)
+                                    if match and match.lastindex:
+                                        meta_version = match.group(1)
+                                        match_found_meta = True
+                                        break
+                                if match_found_meta:
                                     break
                         if match_found_meta:
                             break
                     else:
-                        for key, value in page_data.meta.items():
-                            if re.search(meta_val, value, re.IGNORECASE):
-                                match_found_meta = True
+                        for key, values in page_data.meta.items():
+                            for value in values:
+                                if re.search(meta_val, value, re.IGNORECASE):
+                                    match_found_meta = True
+                                    break
+                            if match_found_meta:
                                 break
                         if match_found_meta:
                             break

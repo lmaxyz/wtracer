@@ -8,9 +8,9 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from tech_revealer.engine import PlaywrightEngine
-from tech_revealer.patterns import PatternLoader, CATEGORY_NAMES
-from tech_revealer.detector import Detector, DetectionResult
+from wtracer.engine import PlaywrightEngine
+from wtracer.patterns import PatternLoader, CATEGORY_NAMES
+from wtracer.detector import Detector, DetectionResult
 
 
 console = Console()
@@ -76,18 +76,25 @@ def print_results(result: DetectionResult, show_implied: bool = True) -> None:
 @click.group()
 @click.version_option(version="0.1.0")
 def cli():
-    """Tech Revealer - Detect technologies on websites using Wappalyzer patterns."""
+    """wtracer - Web Techs Tracer. Detect technologies on websites."""
     pass
 
 
 @cli.command()
-@click.argument("url")
+@click.argument("urls", nargs=-1, required=False)
 @click.option(
     "--data-path",
     "-d",
     type=click.Path(exists=True, path_type=Path),
     default=None,
     help="Path to Wappalyzer technologies JSON files",
+)
+@click.option(
+    "--input-file",
+    "-i",
+    type=click.Path(exists=True, path_type=Path),
+    default=None,
+    help="File with URLs (one per line)",
 )
 @click.option(
     "--format",
@@ -125,17 +132,44 @@ def cli():
     "-u",
     help="Custom user agent string",
 )
+@click.option(
+    "--output",
+    "-o",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Output to file instead of stdout",
+)
 def detect(
-    url: str,
+    urls: tuple[str, ...],
     data_path: Optional[Path],
+    input_file: Optional[Path],
     format: str,
     confidence: int,
     timeout: int,
     headless: bool,
     show_implied: bool,
     user_agent: Optional[str],
+    output: Optional[Path],
 ):
-    """Detect technologies on a URL."""
+    """Detect technologies on URL(s)."""
+    all_urls = list(urls)
+
+    if input_file:
+        with open(input_file, "r") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    all_urls.append(line)
+
+    if not all_urls:
+        console.print(
+            "[red]Error:[/red] No URLs provided. Use URL argument or --input-file."
+        )
+        sys.exit(1)
+
+    all_urls = [
+        u if u.startswith(("http://", "https://")) else f"https://{u}" for u in all_urls
+    ]
     if data_path is None:
         data_path = Path.cwd() / "data" / "technologies"
 
@@ -157,21 +191,49 @@ def detect(
             user_agent=user_agent,
             headless=headless,
         ) as engine:
-            console.print(f"[cyan]Fetching {url}...[/cyan]")
             dom_patterns = detector.get_all_dom_patterns()
-            page_data = await engine.fetch(url, dom_patterns=dom_patterns)
+            js_expressions = detector.get_all_js_expressions()
+            all_results = []
 
-            if page_data.html.startswith("Error:"):
-                console.print(f"[red]{page_data.html}[/red]")
-                sys.exit(1)
+            for url in all_urls:
+                console.print(f"[cyan]Fetching {url}...[/cyan]")
+                page_data = await engine.fetch(
+                    url, dom_patterns=dom_patterns, js_expressions=js_expressions
+                )
 
-            result = detector.detect(page_data, min_confidence=confidence)
+                if page_data.html.startswith("Error:"):
+                    console.print(f"[red]{url}: {page_data.html}[/red]")
+                    continue
 
-            if format == "json":
-                output = format_output(result, format, show_implied)
-                console.print(output)
-            else:
-                print_results(result, show_implied)
+                result = detector.detect(page_data, min_confidence=confidence)
+                all_results.append(result)
+
+                if not output and format == "text":
+                    print_results(result, show_implied)
+                elif not output and format == "json":
+                    console.print(format_output(result, format, show_implied))
+
+            if output:
+                if format == "json":
+                    if len(all_results) == 1:
+                        output_text = format_output(
+                            all_results[0], format, show_implied
+                        )
+                    else:
+                        import json
+
+                        data = [
+                            json.loads(format_output(r, format, show_implied))
+                            for r in all_results
+                        ]
+                        output_text = json.dumps(data, indent=2)
+                else:
+                    with console.capture() as capture:
+                        for result in all_results:
+                            print_results(result, show_implied)
+                    output_text = capture.get()
+                output.write_text(output_text)
+                console.print(f"[green]Output saved to {output}[/green]")
 
     asyncio.run(run())
 

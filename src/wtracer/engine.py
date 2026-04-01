@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any
 from playwright.async_api import async_playwright, Page, Browser, Response
-from tech_revealer.patterns import DomPattern, DomCondition
+from wtracer.patterns import DomPattern, DomCondition
 
 
 @dataclass
@@ -14,11 +14,12 @@ class PageData:
     js_globals: Dict[str, str] = field(default_factory=dict)
     cookies: Dict[str, str] = field(default_factory=dict)
     headers: Dict[str, str] = field(default_factory=dict)
-    meta: Dict[str, str] = field(default_factory=dict)
+    meta: Dict[str, List[str]] = field(default_factory=dict)
     xhr_urls: List[str] = field(default_factory=list)
     title: str = ""
     status_code: int = 0
     dom: Dict[str, bool] = field(default_factory=dict)
+    js_eval: Dict[str, str] = field(default_factory=dict)
 
 
 class PlaywrightEngine:
@@ -175,7 +176,33 @@ class PlaywrightEngine:
 
         return results
 
-    async def fetch(self, url: str, dom_patterns: List[DomPattern] = None) -> PageData:
+    async def evaluate_js_expressions(
+        self, page: Page, expressions: List[str]
+    ) -> Dict[str, str]:
+        results = {}
+
+        for expr in expressions:
+            try:
+                value = await page.evaluate(f"""() => {{
+                    try {{
+                        return String({expr});
+                    }} catch (e) {{
+                        return null;
+                    }}
+                }}""")
+                if value and value != "null" and value != "undefined":
+                    results[expr] = value
+            except Exception:
+                pass
+
+        return results
+
+    async def fetch(
+        self,
+        url: str,
+        dom_patterns: List[DomPattern] = None,
+        js_expressions: List[str] = None,
+    ) -> PageData:
         context = await self.browser.new_context(
             user_agent=self.user_agent,
             extra_http_headers={
@@ -230,12 +257,20 @@ class PlaywrightEngine:
             if dom_patterns:
                 page_data.dom = await self.evaluate_dom_patterns(page, dom_patterns)
 
+            if js_expressions:
+                page_data.js_eval = await self.evaluate_js_expressions(
+                    page, js_expressions
+                )
+
             meta_tags = await page.evaluate("""() => {
                 const metas = {};
                 document.querySelectorAll('meta').forEach(m => {
                     const name = m.name || m.getAttribute('property') || m.getAttribute('http-equiv');
                     const content = m.getAttribute('content');
-                    if (name && content) metas[name] = content;
+                    if (name && content) {
+                        if (!metas[name]) metas[name] = [];
+                        metas[name].push(content);
+                    }
                 });
                 return metas;
             }""")

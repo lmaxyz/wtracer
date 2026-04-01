@@ -1,5 +1,5 @@
 [project]
-name = "tech-revealer"
+name = "wtracer"
 version = "0.1.0"
 description = "CLI tool for detecting technologies on websites using Playwright and Wappalyzer patterns"
 readme = "README.md"
@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
-tech-revealer = "tech_revealer.cli:main"
+wtracer = "wtracer.cli:main"
 
 [build-system]
 requires = ["hatchling"]
